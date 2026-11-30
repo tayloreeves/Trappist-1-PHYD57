@@ -1,0 +1,13 @@
+[33mcommit 11e44fdb19a6cc0bb290194881c5108e0ee5e88b[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mcpp[m[33m)[m
+Author: tayloreeves <william.andrew.reeves@gmail.com>
+Date:   Mon Nov 30 09:40:26 2026 -0500
+
+    add c++ port of forest-ruth integrator
+    
+    cpp/integrator.hpp, integrator.cpp and test_integrator.cpp mirror the c version: same units, state layout, nd macro and fr4_step signature. Uses constexpr and std::vector for the workspace in the test.
+
+ .gitignore              |   2 [32m+[m
+ cpp/integrator.cpp      | 131 [32m++++++++++++++++++++++++++++++++++++++++++++++++[m
+ cpp/integrator.hpp      |  34 [32m+++++++++++++[m
+ cpp/test_integrator.cpp |  95 [32m+++++++++++++++++++++++++++++++++++[m
+ 4 files changed, 262 insertions(+)
