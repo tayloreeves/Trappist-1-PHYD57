@@ -6,7 +6,7 @@ namespace
     const double pi=3.14159265358979323846;
 
     //number of planets
-    constexpr int np=trappist_n-1;
+    const int np=trappist_n-1;
 
     //trappist-1 data, agol et al. 2021
     const double m_star=0.0898;                 //msun
@@ -80,7 +80,7 @@ double trappist1_a(int k)
     double mp=mass_E[k]*m_earth;
     double P=P_days[k]/days_per_year;
     //a^3 = G (M+m) P^2 / (4 pi^2), and G = 4 pi^2, so a^3 = (M+m) P^2
-    return std::cbrt((m_star+mp)*P*P);
+    return ::cbrt((m_star+mp)*P*P);
 }
 
 int trappist1_state(double t,double *x,double *v,double *m)
@@ -94,7 +94,7 @@ int trappist1_state(double t,double *x,double *v,double *m)
         double mp=mass_E[k]*m_earth;
         double P=P_days[k]/days_per_year;
         double a=trappist1_a(k);
-        double e=std::hypot(ecosw[k],esinw[k]);
+        double e=::hypot(ecosw[k],esinw[k]);
         double w=std::atan2(esinw[k],ecosw[k]);
         double n=2.0*pi/P;
 

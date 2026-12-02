@@ -3,7 +3,7 @@
 
 //newtonian gravity and forest-ruth integrator for n bodies in nd dimensions
 //a_i = sum_{j!=i} G m_j (x_j-x_i)/|x_j-x_i|^3
-void accel(int n,const double *x,const double *m,double *a)
+HD void accel(int n,const double *x,const double *m,double *a)
 {
     //total number of coordinates
     int d=nd*n;
@@ -29,7 +29,7 @@ void accel(int n,const double *x,const double *m,double *a)
             }
 
             //f = G/r^3, so f*m*dr is an acceleration of size G*m/r^2 along dr
-            double f=gg/(r2*std::sqrt(r2));
+            double f=gg/(r2*::sqrt(r2));
 
             //newton's 3rd law: i is pulled toward j with strength m_j,
             //j is pulled toward i with strength m_i (opposite sign)
@@ -45,7 +45,7 @@ void accel(int n,const double *x,const double *m,double *a)
 
 //total energy = kinetic + potential
 //for a symplectic method this oscillates but stays bounded
-double energy(int n,const double *x,const double *v,const double *m)
+HD double energy(int n,const double *x,const double *v,const double *m)
 {
     //initialize kinetic and potential to zero
     double ek=0.0,ep=0.0;
@@ -68,7 +68,7 @@ double energy(int n,const double *x,const double *v,const double *m)
                 double q=x[nd*j+k]-x[nd*i+k];
                 r2+=q*q;
             }
-            ep-=gg*m[i]*m[j]/std::sqrt(r2);
+            ep-=gg*m[i]*m[j]/::sqrt(r2);
         }
     }
     return ek+ep;
@@ -81,7 +81,7 @@ double energy(int n,const double *x,const double *v,const double *m)
 //coefficients use th = 1/(2 - 2^(1/3)):
 //  drifts: th/2, (1-th)/2, (1-th)/2, th/2     kicks: th, 1-2*th, th
 //the middle kick coefficient is negative, which is normal for this scheme
-void fr4_step(int n,double *x,double *v,const double *m,double dt,double *w)
+HD void fr4_step(int n,double *x,double *v,const double *m,double dt,double *w)
 {
     int d=nd*n;
     const double th=1.3512071919596578;

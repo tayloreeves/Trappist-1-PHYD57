@@ -2,13 +2,16 @@
 #include <iostream>
 #include <cmath>
 #include <cstdlib>
+#ifndef ENSEMBLE_CPU_ONLY
 #include <cuda_runtime.h>
-#include "../src/integrator.h"
-#include "../analysis/stability.hpp"
+#endif
+#include "../cpp/integrator.hpp"
+#include "../cpp/kepler_ic.hpp"
+#include "../analysis/stability_updated.hpp"
 
 using namespace std;
 
-const int N = 8;
+const int N = trappist_n;
 const int D = 3;
 const int K = 32;
 
@@ -25,6 +28,7 @@ struct RunResult
 };
 
 
+#ifndef ENSEMBLE_CPU_ONLY
 // Check CUDA errors
 void check(cudaError_t error)
 {
@@ -35,6 +39,8 @@ void check(cudaError_t error)
     }
 }
 
+
+#endif
 
 // Simulate one independent system
 HD RunResult run_system(
@@ -83,6 +89,7 @@ HD RunResult run_system(
 }
 
 
+#ifndef ENSEMBLE_CPU_ONLY
 // GPU simulation
 __global__ void simulate(
     double* x, double* v,
@@ -101,6 +108,8 @@ __global__ void simulate(
 }
 
 
+#endif
+
 int main()
 {
     const int steps = 100;
@@ -113,35 +122,33 @@ int main()
     double R[N];
 
 
-    // Temporary masses and physical radii
-    m[0] = 0.09;
-    R[0] = 0.0005;
-
+    // Physical radii in AU, from analysis/test_stability.cpp.
+    const double RE[7] = {1.116, 1.097, 0.788, 0.920, 1.045, 1.129, 0.755};
+    R[0] = 0.1192 * 0.00465047;
     for (int j = 1; j < N; j++)
+        R[j] = RE[j-1] * 4.26352e-5;
+
+    // Nominal epoch state from Kemal's initializer (CPU).
+    // Repeat identical initial conditions for the integration smoke test.
+    // This is not yet a perturbation ensemble or an exact Jacobi fit.
+    if (trappist1_state(0.0, x, v, m) != 0)
     {
-        m[j] = 0.000003;
-        R[j] = 0.00004;
+        cerr << "TRAPPIST-1 initialization failed" << endl;
+        return 1;
     }
-
-
-    // Temporary initial conditions
-    for (int s = 0; s < K; s++)
+    for (int s = 1; s < K; s++)
     {
-        for (int j = 1; j < N; j++)
+        for (int i = 0; i < N*D; i++)
         {
-            double r = 0.04 + 0.01*j + 0.00001*s;
-
-            x[s*N*D + j*D] = r;
-
-            v[s*N*D + j*D + 1] =
-                sqrt(gg*(m[0] + m[j])/r);
+            x[s*N*D+i] = x[i];
+            v[s*N*D+i] = v[i];
         }
     }
 
-
-    // Deliberately create a collision in system 31
-    x[31*N*D + 2*D] =
-        x[31*N*D + 1*D] + 0.00001;
+    // Deliberately overlap planets b and c in the last system.
+    // It must terminate before any force evaluation.
+    for (int k = 0; k < D; k++)
+        x[(K-1)*N*D + 2*D+k] = x[(K-1)*N*D + D+k];
 
 
     // CPU reference arrays
@@ -149,7 +156,9 @@ int main()
     double vCPU[K*N*D];
 
     RunResult resultsCPU[K];
+#ifndef ENSEMBLE_CPU_ONLY
     RunResult resultsGPU[K];
+#endif
 
     for (int i = 0; i < K*N*D; i++)
     {
@@ -168,6 +177,30 @@ int main()
     }
 
 
+#ifdef ENSEMBLE_CPU_ONLY
+    bool passed = true;
+    for (int s = 0; s < K; s++)
+    {
+        RunResult b = resultsCPU[s];
+        cout << "System " << s << " | " << stab_name(b.event.code)
+             << " | Step: " << b.stop_step << " | Bodies: "
+             << b.event.i << ", " << b.event.j
+             << " | Hill flags: " << b.event.hill_flags << endl;
+        if (s < K-1)
+        {
+            if (b.event.code != STABLE || b.stop_step != -1) passed = false;
+        }
+        else if (b.event.code != COLLISION || b.stop_step != 0 ||
+                 b.event.i != 1 || b.event.j != 2) passed = false;
+    }
+    for (int i = 0; i < K*N*D; i++)
+    {
+        if (!(fabs(xCPU[i]) <= 1e300 && fabs(vCPU[i]) <= 1e300))
+            passed = false;
+    }
+    cout << "CPU-only smoke test passed: " << passed << endl;
+    return passed ? 0 : 1;
+#else
     // GPU pointers
     double *dx, *dv, *dm, *dR;
 
@@ -263,14 +296,15 @@ int main()
     // Verify expected outcomes
     for (int s = 0; s < K-1; s++)
     {
-        if (resultsGPU[s].event.code != STABLE)
+        if (resultsGPU[s].event.code != STABLE || resultsGPU[s].stop_step != -1)
         {
             passed = false;
         }
     }
 
-    if (resultsGPU[31].event.code != COLLISION ||
-        resultsGPU[31].stop_step != 0)
+    if (resultsGPU[K-1].event.code != COLLISION ||
+        resultsGPU[K-1].stop_step != 0 ||
+        resultsGPU[K-1].event.i != 1 || resultsGPU[K-1].event.j != 2)
     {
         passed = false;
     }
@@ -290,5 +324,6 @@ int main()
     check(cudaFree(dR));
     check(cudaFree(dResults));
 
-    return 0;
+    return passed ? 0 : 1;
+#endif
 }

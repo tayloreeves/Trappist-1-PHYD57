@@ -9,7 +9,7 @@
 #include "integrator.hpp"
 
 //number of bodies in the trappist-1 system: star (index 0) + planets b-h (1-7)
-constexpr int trappist_n=8;
+const int trappist_n=8;
 
 //one planet: elements -> out = {x, y, z, vx, vy, vz}, relative to the star
 //m_star, m_planet in msun, a in au, e in [0,1), inc/Omega/omega/M0 in rad
