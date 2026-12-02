@@ -1,87 +1,359 @@
-// stability.hpp - checks if a TRAPPIST-1 copy has gone unstable
-// index 0 = star, 1-7 = planets b-h. Works in code units.
 
 #pragma once
 #include <cmath>
 
+#ifndef HD
 #ifdef __CUDACC__
-#define HD __host__ __device__   // so it also compiles for the GPU
+#define HD __host__ __device__
 #else
 #define HD
 #endif
+#endif
 
-constexpr int NBODY = 8;
+const double STAB_PI = 3.14159265358979323846;
+const int NB = 8;
+const int NPAIR = 21;
 
-enum StabilityCode { STABLE = 0, CLOSE_ENCOUNTER = 1, ESCAPE = 2, INFALL = 3 };
 
-struct StabilityLimits {
-    double r_max;          // 2x starting distance of planet h
-    double r_min;          // 0.95x starting distance of planet b
-    double roche_factor;   // 2 Roche radii
+// Stability classification
+enum {
+    STABLE = 0,
+    COLLISION,
+    TIDAL_DISRUPTION,
+    CLOSE_ENCOUNTER,
+    ESCAPE,
+    INFALL
 };
 
-struct StabilityResult {
+
+// Stability parameters
+struct StabLimits {
+    int dim;
+    double G;
+    double R[NB];
+    double rho[NB];
+    double r_escape;
+    double r_infall;
+    double encounter_factor;
+    double hill_factor;
+    bool use_close_encounter;
+    bool use_infall;
+};
+
+
+// Stability output
+struct StabResult {
     int code;
-    int i, j;   // planets involved (-1 if none)
+    int i, j;
+    unsigned int hill_flags;
 };
 
-// Hill radius used as the Roche radius (check with L12)
-HD inline double roche_radius(double r, double m, double M) {
+
+// Hill radius
+HD inline double hill_radius(double r, double m, double M)
+{
     return r * cbrt(m / (3.0 * M));
 }
 
-// set limits from the starting positions of a copy
-// planet b starts right on the infall line, so we use 95% of it
-HD inline StabilityLimits make_limits(const double* x, const double* y, const double* z,
-                                      double roche_factor = 2.0, double infall_margin = 0.95) {
-    double rmin = 1e300, rmax = 0.0;
-    for (int i = 1; i < NBODY; ++i) {
-        double dx = x[i] - x[0], dy = y[i] - y[0], dz = z[i] - z[0];
-        double r = sqrt(dx*dx + dy*dy + dz*dz);
-        if (r < rmin) rmin = r;
-        if (r > rmax) rmax = r;
+
+// Mutual Hill radius
+HD inline double mutual_hill_radius(
+    double r1, double r2,
+    double m1, double m2, double M)
+{
+    return cbrt((m1 + m2) / (3.0 * M))
+           * 0.5 * (r1 + r2);
+}
+
+
+// Roche lobe radius (Eggleton 1983)
+HD inline double roche_lobe_radius(
+    double r, double m, double M)
+{
+    double q = m / M;
+    double q13 = cbrt(q);
+    double q23 = q13 * q13;
+
+    return r * 0.49 * q23 /
+           (0.6 * q23 + log(1.0 + q13));
+}
+
+
+// Fluid Roche limit
+HD inline double roche_limit(
+    double R_primary,
+    double rho_primary,
+    double rho_secondary)
+{
+    return 2.44 * R_primary *
+           cbrt(rho_primary / rho_secondary);
+}
+
+
+// Unique index for each of the 21 planet pairs
+HD inline int pair_index(int i, int j)
+{
+    return (i - 1) * (14 - i) / 2 + (j - i - 1);
+}
+
+
+// Initialize stability limits once per system
+HD inline StabLimits stab_setup(
+    const double* x,
+    const double* v,
+    const double* m,
+    const double* R,
+    int dim,
+    double G)
+{
+    StabLimits L;
+
+    L.dim = dim;
+    L.G = G;
+
+    L.encounter_factor = 2.0;
+    L.hill_factor = 1.0;
+
+    L.use_close_encounter = true;
+    L.use_infall = true;
+
+
+    // Physical radii and mean densities
+    for (int i = 0; i < NB; i++)
+    {
+        L.R[i] = R[i];
+
+        L.rho[i] = m[i] /
+            (4.0 / 3.0 * STAB_PI *
+             R[i] * R[i] * R[i]);
     }
-    StabilityLimits L;
-    L.r_max = 2.0 * rmax;
-    L.r_min = infall_margin * rmin;
-    L.roche_factor = roche_factor;
+
+
+    // Escape threshold:
+    // Twice planet h's initial distance from the star
+    double r2 = 0.0;
+
+    for (int k = 0; k < dim; k++)
+    {
+        double d = x[dim*7+k] - x[k];
+
+        r2 += d*d;
+    }
+
+    L.r_escape = 2.0 * sqrt(r2);
+
+
+    // Infall threshold:
+    // Planet b's initial periapsis minus two Hill radii
+    double r = 0.0;
+    double vv = 0.0;
+    double rv = 0.0;
+
+    for (int k = 0; k < dim; k++)
+    {
+        double dr = x[dim*1+k] - x[k];
+        double dv = v[dim*1+k] - v[k];
+
+        r += dr*dr;
+        vv += dv*dv;
+        rv += dr*dv;
+    }
+
+    r = sqrt(r);
+
+    double mu = G * (m[0] + m[1]);
+
+
+    // Semimajor axis from vis-viva equation
+    double a = 1.0 / (2.0/r - vv/mu);
+
+
+    // Eccentricity vector magnitude squared
+    double e2 = 0.0;
+
+    for (int k = 0; k < dim; k++)
+    {
+        double dr = x[dim*1+k] - x[k];
+        double dv = v[dim*1+k] - v[k];
+
+        double ek =
+            ((vv - mu/r)*dr - rv*dv) / mu;
+
+        e2 += ek*ek;
+    }
+
+    L.r_infall =
+        a * (1.0 - sqrt(e2))
+        - 2.0 * hill_radius(a, m[1], m[0]);
+
     return L;
 }
 
-// returns the first problem found, or STABLE
-HD inline StabilityResult check_stability(const double* x, const double* y, const double* z,
-                                          const double* m, const StabilityLimits& L) {
-    double rx[NBODY], ry[NBODY], rz[NBODY], rH[NBODY];
 
-    // escape / infall (positions relative to the star)
-    for (int i = 1; i < NBODY; ++i) {
-        rx[i] = x[i] - x[0];
-        ry[i] = y[i] - y[0];
-        rz[i] = z[i] - z[0];
-        double r = sqrt(rx[i]*rx[i] + ry[i]*ry[i] + rz[i]*rz[i]);
-        if (r > L.r_max) return {ESCAPE, i, -1};
-        if (r < L.r_min) return {INFALL, i, -1};
-        rH[i] = roche_radius(r, m[i], m[0]);
-    }
+// Check stability during integration
+HD inline StabResult stab_check(
+    const double* x,
+    const double* m,
+    const StabLimits& L)
+{
+    StabResult res = {STABLE, -1, -1, 0u};
 
-    // close encounters between planet pairs (uses the bigger Roche radius)
-    for (int i = 1; i < NBODY; ++i) {
-        for (int j = i + 1; j < NBODY; ++j) {
-            double dx = rx[i] - rx[j], dy = ry[i] - ry[j], dz = rz[i] - rz[j];
-            double d2 = dx*dx + dy*dy + dz*dz;
-            double lim = L.roche_factor * (rH[i] > rH[j] ? rH[i] : rH[j]);
-            if (d2 < lim * lim) return {CLOSE_ENCOUNTER, i, j};
+    const int dim = L.dim;
+
+    double rs[NB];
+
+
+    // Planet-star interactions
+    for (int i = 1; i < NB; i++)
+    {
+        double r2 = 0.0;
+
+        for (int k = 0; k < dim; k++)
+        {
+            double d = x[dim*i+k] - x[k];
+
+            r2 += d*d;
+        }
+
+        double r = sqrt(r2);
+
+        rs[i] = r;
+
+        int code = STABLE;
+
+
+        // Physical collision
+        if (r < L.R[0] + L.R[i])
+        {
+            code = COLLISION;
+        }
+
+        // Tidal disruption
+        else if (r < roche_limit(
+                     L.R[0], L.rho[0], L.rho[i]))
+        {
+            code = TIDAL_DISRUPTION;
+        }
+
+        // Escape
+        else if (r > L.r_escape)
+        {
+            code = ESCAPE;
+        }
+
+        // Infall
+        else if (L.use_infall && r < L.r_infall)
+        {
+            code = INFALL;
+        }
+
+
+        if (code != STABLE)
+        {
+            res.code = code;
+            res.i = 0;
+            res.j = i;
+
+            return res;
         }
     }
-    return {STABLE, -1, -1};
+
+
+    // Planet-planet interactions
+    for (int i = 1; i < NB; i++)
+    {
+        for (int j = i+1; j < NB; j++)
+        {
+            double d2 = 0.0;
+
+            for (int k = 0; k < dim; k++)
+            {
+                double d = x[dim*i+k]
+                         - x[dim*j+k];
+
+                d2 += d*d;
+            }
+
+            double d = sqrt(d2);
+
+
+            // Roche limits in both directions
+            double rl_ij = roche_limit(
+                L.R[i], L.rho[i], L.rho[j]);
+
+            double rl_ji = roche_limit(
+                L.R[j], L.rho[j], L.rho[i]);
+
+            int code = STABLE;
+
+
+            // Physical collision
+            if (d < L.R[i] + L.R[j])
+            {
+                code = COLLISION;
+            }
+
+            // Tidal disruption
+            else if (d < (rl_ij > rl_ji ? rl_ij : rl_ji))
+            {
+                code = TIDAL_DISRUPTION;
+            }
+
+            // Close encounter
+            else if (L.use_close_encounter)
+            {
+                double li = roche_lobe_radius(
+                    rs[i], m[i], m[0]);
+
+                double lj = roche_lobe_radius(
+                    rs[j], m[j], m[0]);
+
+                if (d < L.encounter_factor *
+                    (li > lj ? li : lj))
+                {
+                    code = CLOSE_ENCOUNTER;
+                }
+            }
+
+
+            if (code != STABLE)
+            {
+                res.code = code;
+                res.i = i;
+                res.j = j;
+
+                return res;
+            }
+
+
+            // Mutual Hill radius intrusion:
+            // Flag the encounter without terminating
+            if (d < L.hill_factor *
+                mutual_hill_radius(
+                    rs[i], rs[j],
+                    m[i], m[j], m[0]))
+            {
+                res.hill_flags |=
+                    1u << pair_index(i, j);
+            }
+        }
+    }
+
+    return res;
 }
 
-inline const char* stability_name(int code) {
-    switch (code) {
-        case STABLE:          return "stable";
-        case CLOSE_ENCOUNTER: return "close_encounter";
-        case ESCAPE:          return "escape";
-        case INFALL:          return "infall";
-        default:              return "unknown";
+
+// Convert numerical stability code into text
+inline const char* stab_name(int code)
+{
+    switch (code)
+    {
+        case STABLE:           return "stable";
+        case COLLISION:        return "collision";
+        case TIDAL_DISRUPTION: return "tidal_disruption";
+        case CLOSE_ENCOUNTER:  return "close_encounter";
+        case ESCAPE:           return "escape";
+        case INFALL:           return "infall";
+        default:               return "unknown";
     }
 }

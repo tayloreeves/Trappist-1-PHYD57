@@ -1,10 +1,11 @@
+
 #include <math.h>
 #include "integrator.h"
 
 //Newtonian gravity, RK4 integrator, acceleration of n bodies, energy of n bodies, RK4 step of n bodies
 //n bodies, nd dimensions, x position, v velocity, m mass, a acceleration, w workspace, dt timestep
 //a_i = sum_j G m_j (x_j-x_i)/|x_j-x_i|^3, E = sum_i 1/2 m_i v_i^2 - sum_{i<j} G m_i m_j / |x_j-x_i|
-void accel(int n,const double *x,const double *m,double *a)
+HD void accel(int n,const double *x,const double *m,double *a)
 {
     //total number of coordinates and dimensions
     int d=nd*n;
@@ -45,7 +46,7 @@ void accel(int n,const double *x,const double *m,double *a)
 
 //total energy of n bodies, this should be staying relatively constant, but will drift due to numerical error
 //total energy = kinetic + potential
-double energy(int n,const double *x,const double *v,const double *m)
+HD double energy(int n,const double *x,const double *v,const double *m)
 {
     //initialize kintetic and potential to zero
     double ek=0.0,ep=0.0;
@@ -86,7 +87,7 @@ double energy(int n,const double *x,const double *v,const double *m)
 //coefficients use th = 1/(2 - 2^(1/3)):
 //  drifts: th/2, (1-th)/2, (1-th)/2, th/2     kicks: th, 1-2*th, th
 //the middle kick coefficient is negative, which is normal for this scheme
-void fr4_step(int n,double *x,double *v,const double *m,double dt,double *w)
+HD void fr4_step(int n,double *x,double *v,const double *m,double dt,double *w)
 {
     int d=nd*n;
     const double th=1.3512071919596578;
