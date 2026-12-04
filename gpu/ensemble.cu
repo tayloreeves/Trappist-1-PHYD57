@@ -7,25 +7,13 @@
 #endif
 #include "../cpp/integrator.hpp"
 #include "../cpp/kepler_ic.hpp"
-#include "../analysis/stability_updated.hpp"
+#include "jacobi_ic.hpp"
+#include "ensemble_core.hpp"
 
 using namespace std;
 
-const int N = trappist_n;
-const int D = 3;
 const int K = 32;
 
-#if nd != 3
-#error Integrator must be compiled in 3D
-#endif
-
-
-// Simulation output
-struct RunResult
-{
-    StabResult event;
-    int stop_step;
-};
 
 
 #ifndef ENSEMBLE_CPU_ONLY
@@ -41,53 +29,6 @@ void check(cudaError_t error)
 
 
 #endif
-
-// Simulate one independent system
-HD RunResult run_system(
-    double* x, double* v,
-    const double* m, const double* R,
-    int steps, double dt)
-{
-    double w[N*D];
-
-    StabLimits L = stab_setup(x, v, m, R, D, gg);
-
-    RunResult result;
-
-    unsigned int hill_history = 0u;
-
-    for (int t = 0; t <= steps; t++)
-    {
-        // Check stability
-        StabResult res = stab_check(x, m, L);
-
-        // Accumulate Hill encounter flags
-        hill_history |= res.hill_flags;
-
-        res.hill_flags = hill_history;
-
-        result.event = res;
-
-        // Terminate unstable system
-        if (res.code != STABLE)
-        {
-            result.stop_step = t;
-            return result;
-        }
-
-        // Advance one timestep
-        if (t < steps)
-        {
-            fr4_step(N, x, v, m, dt, w);
-        }
-    }
-
-    // Completed without termination
-    result.stop_step = -1;
-
-    return result;
-}
-
 
 #ifndef ENSEMBLE_CPU_ONLY
 // GPU simulation
@@ -128,10 +69,9 @@ int main()
     for (int j = 1; j < N; j++)
         R[j] = RE[j-1] * 4.26352e-5;
 
-    // Nominal epoch state from Kemal's initializer (CPU).
-    // Repeat identical initial conditions for the integration smoke test.
-    // This is not yet a perturbation ensemble or an exact Jacobi fit.
-    if (trappist1_state(0.0, x, v, m) != 0)
+    // Nominal Table 2 state via Kemal's converter and Jacobi reconstruction.
+    // Still a smoke test: identical systems, not a posterior ensemble.
+    if (nominal_jacobi_state(x, v, m) != 0)
     {
         cerr << "TRAPPIST-1 initialization failed" << endl;
         return 1;
@@ -143,6 +83,21 @@ int main()
             x[s*N*D+i] = x[i];
             v[s*N*D+i] = v[i];
         }
+    }
+
+    // Synthetic close pass: put c just outside the Roche limit of b.
+    // It should raise flags but continue (not an astronomical sample).
+    const int close = K-2;
+    StabLimits L = stab_setup(x,v,m,R,D,gg);
+    double rb2=0.0;
+    for (int k=0;k<D;++k) {
+        double dr=x[D+k]-x[k]; rb2+=dr*dr;
+    }
+    const double rb=sqrt(rb2);
+    const double close_dist=1.5*fmax(L.rl_pair[pair_index(1,2)],L.coll_pair[pair_index(1,2)]);
+    for (int k=0;k<D;++k) {
+        x[close*N*D+2*D+k]=x[D+k]+close_dist*(x[D+k]-x[k])/rb;
+        v[close*N*D+2*D+k]=v[D+k];
     }
 
     // Deliberately overlap planets b and c in the last system.
@@ -185,14 +140,24 @@ int main()
         cout << "System " << s << " | " << stab_name(b.event.code)
              << " | Step: " << b.stop_step << " | Bodies: "
              << b.event.i << ", " << b.event.j
-             << " | Hill flags: " << b.event.hill_flags << endl;
-        if (s < K-1)
+             << " | Hill flags: " << b.event.hill_flags
+             << " | Flags: " << b.event.flags
+             << " | Min Hill separation: " << b.event.min_sep_hill << endl;
+        if (s < K-2)
         {
             if (b.event.code != STABLE || b.stop_step != -1) passed = false;
+        }
+        else if (s == K-2)
+        {
+            if (b.stop_step == 0) passed = false;
         }
         else if (b.event.code != COLLISION || b.stop_step != 0 ||
                  b.event.i != 1 || b.event.j != 2) passed = false;
     }
+    if (!(resultsCPU[K-2].event.flags & FLAG_CLOSE_ENCOUNTER) ||
+        !(resultsCPU[K-2].event.flags & FLAG_HILL) ||
+        !(resultsCPU[K-2].event.min_sep_hill<1.0) ||
+        resultsCPU[K-1].event.min_sep_hill!=0.0) passed=false;
     for (int i = 0; i < K*N*D; i++)
     {
         if (!(fabs(xCPU[i]) <= 1e300 && fabs(vCPU[i]) <= 1e300))
@@ -274,14 +239,7 @@ int main()
         RunResult a = resultsCPU[s];
         RunResult b = resultsGPU[s];
 
-        if (a.event.code != b.event.code ||
-            a.event.i != b.event.i ||
-            a.event.j != b.event.j ||
-            a.event.hill_flags != b.event.hill_flags ||
-            a.stop_step != b.stop_step)
-        {
-            passed = false;
-        }
+        if (!same_run(a,b)) passed=false;
 
         cout << "System " << s
              << " | " << stab_name(b.event.code)
@@ -294,7 +252,7 @@ int main()
 
 
     // Verify expected outcomes
-    for (int s = 0; s < K-1; s++)
+    for (int s = 0; s < K-2; s++)
     {
         if (resultsGPU[s].event.code != STABLE || resultsGPU[s].stop_step != -1)
         {
@@ -309,6 +267,12 @@ int main()
         passed = false;
     }
 
+
+    if (resultsGPU[K-2].stop_step == 0 ||
+        !(resultsGPU[K-2].event.flags & FLAG_CLOSE_ENCOUNTER) ||
+        !(resultsGPU[K-2].event.flags & FLAG_HILL) ||
+        !(resultsGPU[K-2].event.min_sep_hill<1.0) ||
+        resultsGPU[K-1].event.min_sep_hill!=0.0) passed=false;
 
     cout << endl;
 
